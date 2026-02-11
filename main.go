@@ -1,70 +1,63 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
-	"log"
 	"net/http"
+	"os"
 	"strings"
 
-	"github.com/PuerkitoBio/goquery" // Our HTML parser
+	"github.com/PuerkitoBio/goquery"
 )
 
-// PageData holds the logic results
-type PageData struct {
-	Title string
-	Links []string
+type ScrapeResult struct {
+	URL   string   `json:"url"`
+	Links []string `json:"links"`
 }
 
-// ScrapeLogic is the brain of the operation
-func ScrapeLogic(url string) (*PageData, error) {
-	// 1. Fetch the website
-	res, err := http.Get(url)
-	if err != nil {
-		return nil, err
+func saveLinks(data ScrapeResult) {
+	file, _ := json.MarshalIndent(data, "", "  ")
+	_ = os.WriteFile("links.json", file, 0644)
+	fmt.Println("💾 Links saved to links.json")
+}
+
+func stealthScrape(targetURL string) {
+	// 1. Setup the Client and Request
+	client := &http.Client{}
+	req, _ := http.NewRequest("GET", targetURL, nil)
+
+	// 2. Add the "Stealth" Header
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/121.0.0.0")
+
+	// 3. Perform the request
+	res, err := client.Do(req)
+	if err != nil || res.StatusCode != 200 {
+		fmt.Println("❌ Blocked or Network Error")
+		return
 	}
 	defer res.Body.Close()
 
-	if res.StatusCode != 200 {
-		return nil, fmt.Errorf("status code error: %d %s", res.StatusCode, res.Status)
-	}
+	// 4. Parse the HTML
+	doc, _ := goquery.NewDocumentFromReader(res.Body)
+	var foundLinks []string
 
-	// 2. Load the HTML document
-	doc, err := goquery.NewDocumentFromReader(res.Body)
-	if err != nil {
-		return nil, err
-	}
-
-	// 3. Extract the Title
-	title := doc.Find("title").Text()
-
-	// 4. Extract all Links
-	var links []string
 	doc.Find("a").Each(func(i int, s *goquery.Selection) {
-		link, exists := s.Attr("href")
-		// Logic: only keep links that look like web addresses
-		if exists && strings.HasPrefix(link, "http") {
-			links = append(links, link)
+		val, _ := s.Attr("href")
+		if strings.HasPrefix(val, "http") {
+			foundLinks = append(foundLinks, val)
 		}
 	})
 
-	return &PageData{Title: title, Links: links}, nil
+	// 5. Save the results
+	result := ScrapeResult{
+		URL:   targetURL,
+		Links: foundLinks,
+	}
+	saveLinks(result)
 }
 
 func main() {
-	targetURL := "https://www.sewakgautam.com.np"
-
-	fmt.Printf("🔍 Scraping Logic started for: %s\n", targetURL)
-
-	data, err := ScrapeLogic(targetURL)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	// Output the results
-	fmt.Printf("\n📄 Page Title: %s\n", data.Title)
-	fmt.Printf("🔗 Found %d valid external links:\n", len(data.Links))
-
-	for i, link := range data.Links {
-		fmt.Printf("[%d] %s\n", i+1, link)
-	}
+	url := "https://news.ycombinator.com" // A good site to test on
+	fmt.Printf("🕵️ Starting stealth scrape on %s...\n", url)
+	stealthScrape(url)
 }
