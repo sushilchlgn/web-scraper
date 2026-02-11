@@ -5,59 +5,87 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"strings"
+	"sync"
+	"time"
 
 	"github.com/PuerkitoBio/goquery"
+	"github.com/vbauerster/mpb/v8"
+	"github.com/vbauerster/mpb/v8/decor"
 )
 
-type ScrapeResult struct {
+type Result struct {
 	URL   string   `json:"url"`
 	Links []string `json:"links"`
 }
 
-func saveLinks(data ScrapeResult) {
-	file, _ := json.MarshalIndent(data, "", "  ")
-	_ = os.WriteFile("links.json", file, 0644)
-	fmt.Println("💾 Links saved to links.json")
-}
+// Global slice to store results and a mutex to keep it thread-safe
+var allResults []Result
+var mu sync.Mutex
 
-func stealthScrape(targetURL string) {
-	// 1. Setup the Client and Request
-	client := &http.Client{}
+func crawl(targetURL string, wg *sync.WaitGroup, bar *mpb.Bar) {
+	defer wg.Done()
+
+	// 1. Stealth Setup
+	client := &http.Client{Timeout: 10 * time.Second}
 	req, _ := http.NewRequest("GET", targetURL, nil)
+	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) Chrome/121.0.0.0")
 
-	// 2. Add the "Stealth" Header
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/121.0.0.0")
-
-	// 3. Perform the request
-	res, err := client.Do(req)
-	if err != nil || res.StatusCode != 200 {
-		fmt.Println("❌ Blocked or Network Error")
+	// 2. Fetch the page
+	resp, err := client.Do(req)
+	if err != nil {
+		bar.Increment()
 		return
 	}
-	defer res.Body.Close()
+	defer resp.Body.Close()
 
-	// 4. Parse the HTML
-	doc, _ := goquery.NewDocumentFromReader(res.Body)
+	// 3. Extract Links Logic
+	doc, _ := goquery.NewDocumentFromReader(resp.Body)
 	var foundLinks []string
-
 	doc.Find("a").Each(func(i int, s *goquery.Selection) {
-		val, _ := s.Attr("href")
-		if strings.HasPrefix(val, "http") {
-			foundLinks = append(foundLinks, val)
+		link, _ := s.Attr("href")
+		if link != "" {
+			foundLinks = append(foundLinks, link)
 		}
 	})
 
-	// 5. Save the results
-	result := ScrapeResult{
-		URL:   targetURL,
-		Links: foundLinks,
-	}
-	saveLinks(result)
+	// 4. Thread-safe Save Logic
+	mu.Lock()
+	allResults = append(allResults, Result{URL: targetURL, Links: foundLinks})
+	mu.Unlock()
+
+	bar.Increment()
 }
 
 func main() {
-	url := "https://news.ycombinator.com" // A good site to test on
-	fmt.Printf("🕵️ Starting stealth scrape on %s...\n", url)
-	stealthScrape(url)
+	urls := []string{
+		"https://google.com", "https://bing.com", "https://yahoo.com",
+		"https://example.com", "https://news.ycombinator.com",
+	}
+
+	var wg sync.WaitGroup
+	p := mpb.New(mpb.WithWaitGroup(&wg))
+
+	bar := p.AddBar(int64(len(urls)),
+		mpb.PrependDecorators(
+			decor.Name("Scraping: ", decor.WCSyncSpaceR),
+			decor.Percentage(decor.WCSyncSpace),
+		),
+		mpb.AppendDecorators(
+			decor.OnComplete(decor.Spinner(nil), "✅ DONE"),
+		),
+	)
+
+	// Launch Workers
+	for _, u := range urls {
+		wg.Add(1)
+		go crawl(u, &wg, bar)
+	}
+
+	p.Wait()
+
+	// Finally, save all collected data to JSON
+	fileData, _ := json.MarshalIndent(allResults, "", "  ")
+	_ = os.WriteFile("links.json", fileData, 0644)
+
+	fmt.Println("\n🏁 Finished! Check 'links.json' for your data.")
 }
